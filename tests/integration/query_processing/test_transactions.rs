@@ -2342,21 +2342,14 @@ fn test_user_sequence_backing_table_compacted_after_commit(tmp_db: TempDatabase)
 
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
 
-    let rows: Vec<(i64,)> =
-        conn.exec_rows("SELECT COUNT(*) FROM \"__turso_internal_seq_compact_seq\"");
-    assert_eq!(
-        rows[0].0, 1,
-        "Backing table should have exactly 1 row after checkpoint, got {}",
-        rows[0].0
+    let direct = conn.execute("SELECT COUNT(*) FROM \"__turso_internal_seq_compact_seq\"");
+    assert!(
+        direct.is_err(),
+        "sequence backing table should not be readable through a user statement"
     );
 
-    let rows: Vec<(i64,)> =
-        conn.exec_rows("SELECT value FROM \"__turso_internal_seq_compact_seq\"");
-    assert_eq!(
-        rows[0].0, 5,
-        "Backing table value should be 5 (high-water mark), got {}",
-        rows[0].0
-    );
+    let rows: Vec<(i64,)> = conn.exec_rows("SELECT nextval('compact_seq')");
+    assert_eq!(rows, vec![(6,)]);
 }
 
 /// P4 (autoincrement): The autoincrement backing table compacts to one
@@ -2377,13 +2370,12 @@ fn test_autoincrement_backing_table_compacted_after_commit(tmp_db: TempDatabase)
 
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
 
-    let rows: Vec<(i64,)> = conn.exec_rows(
+    let direct = conn.execute(
         "SELECT COUNT(*) FROM \"__turso_internal_seq___turso_internal_autoincrement_compacted\"",
     );
-    assert_eq!(
-        rows[0].0, 1,
-        "Autoincrement backing table should have exactly 1 row after checkpoint, got {}",
-        rows[0].0
+    assert!(
+        direct.is_err(),
+        "autoincrement backing table should not be readable through a user statement"
     );
 }
 
@@ -2484,16 +2476,12 @@ fn test_user_sequence_rollback_does_not_pollute_watermark(tmp_db: TempDatabase) 
 
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
 
-    let rows: Vec<(i64,)> = conn.exec_rows("SELECT value FROM \"__turso_internal_seq_rb_seq\"");
-    assert_eq!(
-        rows.len(),
-        1,
-        "Backing table should have exactly 1 row after checkpoint, got {}",
-        rows.len()
+    let direct = conn.execute("SELECT COUNT(*) FROM \"__turso_internal_seq_rb_seq\"");
+    assert!(
+        direct.is_err(),
+        "sequence backing table should not be readable through a user statement"
     );
-    assert_eq!(
-        rows[0].0, 3,
-        "Backing table watermark should be 3 (committed), not {} (includes rolled-back)",
-        rows[0].0
-    );
+
+    let rows: Vec<(i64,)> = conn.exec_rows("SELECT nextval('rb_seq')");
+    assert_eq!(rows, vec![(4,)]);
 }

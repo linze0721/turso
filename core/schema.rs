@@ -656,6 +656,19 @@ pub fn allow_user_dml(table_name: &str) -> bool {
         || table_name.starts_with(TURSO_INTERNAL_PREFIX)) // internal name wouldn't be uppercase
 }
 
+/// Returns true for hidden sequence backing tables used to persist CREATE SEQUENCE
+/// and AUTOINCREMENT state. These are implementation details and should not be
+/// exposed as user-readable tables.
+pub fn is_sequence_backing_table_name(table_name: &str) -> bool {
+    table_name
+        .to_lowercase()
+        .starts_with(SEQ_BACKING_TABLE_PREFIX)
+}
+
+pub fn allow_sequence_backing_table_read(connection: &crate::Connection) -> bool {
+    connection.is_nested_stmt() || connection.schema_reparse_in_progress()
+}
+
 // Sequence persistence design
 // ===========================
 //

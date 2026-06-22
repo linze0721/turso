@@ -140,6 +140,7 @@ fn emit_table_list_rows_for_schema(
     database_name: &str,
     base_reg: usize,
     filter_name: Option<&str>,
+    include_internal_sequences: bool,
 ) {
     let emit_table_row = |program: &mut ProgramBuilder,
                           name: &str,
@@ -158,6 +159,11 @@ fn emit_table_list_rows_for_schema(
 
     if let Some(filter_name) = filter_name {
         let lookup_name = normalize_table_pragma_lookup_name(database_id, filter_name);
+        if crate::schema::is_sequence_backing_table_name(&lookup_name)
+            && !include_internal_sequences
+        {
+            return;
+        }
         if let Some(table) = schema.get_table(&lookup_name) {
             let (wr, strict) = match table.btree() {
                 Some(bt) => (!bt.has_rowid, bt.is_strict),
@@ -188,6 +194,9 @@ fn emit_table_list_rows_for_schema(
         let Some(bt) = table.btree() else {
             continue;
         };
+        if crate::schema::is_sequence_backing_table_name(&bt.name) && !include_internal_sequences {
+            continue;
+        }
         emit_table_row(
             program,
             &bt.name,
@@ -1265,6 +1274,7 @@ fn query_pragma(
                         &database_name,
                         base_reg,
                         name.as_deref(),
+                        crate::schema::allow_sequence_backing_table_read(connection.as_ref()),
                     )
                 });
             }
@@ -1292,6 +1302,11 @@ fn query_pragma(
                     &name,
                 )?;
                 let lookup_name = normalize_table_pragma_lookup_name(table_database_id, &name);
+                if crate::schema::is_sequence_backing_table_name(&lookup_name)
+                    && !crate::schema::allow_sequence_backing_table_read(connection.as_ref())
+                {
+                    return Ok(TransactionMode::None);
+                }
                 resolver.with_schema(table_database_id, |db_schema| {
                     if let Some(table) = db_schema.get_table(&lookup_name) {
                         emit_columns_for_table_info(program, table.columns(), base_reg, false);
@@ -1327,6 +1342,11 @@ fn query_pragma(
                     &name,
                 )?;
                 let lookup_name = normalize_table_pragma_lookup_name(table_database_id, &name);
+                if crate::schema::is_sequence_backing_table_name(&lookup_name)
+                    && !crate::schema::allow_sequence_backing_table_read(connection.as_ref())
+                {
+                    return Ok(TransactionMode::None);
+                }
                 resolver.with_schema(table_database_id, |db_schema| {
                     if let Some(table) = db_schema.get_table(&lookup_name) {
                         emit_columns_for_table_info(program, table.columns(), base_reg, true);

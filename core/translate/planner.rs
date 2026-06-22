@@ -1094,6 +1094,16 @@ fn parse_table(
     let table = resolver.with_schema(database_id, |schema| schema.get_table(table_name.as_str()));
 
     if let Some(table) = table {
+        // Hide sequence backing tables from user-facing reads. They contain
+        // internal metadata (including i64 bounds) and are only intended for
+        // engine helpers such as schema reparse, sequence evaluation, and
+        // VACUUM. Apply this only after CTE resolution so user CTEs still
+        // shadow schema objects normally.
+        if crate::schema::is_sequence_backing_table_name(table.get_name())
+            && !crate::schema::allow_sequence_backing_table_read(connection)
+        {
+            crate::bail_parse_error!("no such table: {}", table_name.as_str());
+        }
         let alias = maybe_alias.map(|a| normalize_ident(a.name().as_str()));
         let internal_id = program.table_reference_counter.next();
         let tbl_ref = if let Table::Virtual(tbl) = table.as_ref() {

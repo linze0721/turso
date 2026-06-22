@@ -3,7 +3,7 @@ use super::plan::{
     select_star, Distinctness, InSeekSource, JoinOrderMember, Operation, OuterQueryReference,
     QueryDestination, Search, TableReferences, Window,
 };
-use crate::schema::Table;
+use crate::schema::{Table, SCHEMA_TABLE_NAME, SCHEMA_TABLE_NAME_ALT};
 use crate::stack::trace_stack;
 use crate::sync::Arc;
 use crate::translate::emitter::{OperationMode, Resolver};
@@ -544,6 +544,8 @@ fn prepare_one_select_plan(
                     resolver,
                 )?;
             }
+
+            add_external_schema_internal_sequence_filter(&mut plan, connection)?;
 
             {
                 trace_stack!("process_group_by");
@@ -1614,6 +1616,75 @@ pub fn emit_simple_count(
         t_ctx.limit_ctx,
     )?;
     Ok(true)
+}
+
+fn add_external_schema_internal_sequence_filter(
+    plan: &mut SelectPlan,
+    connection: &Arc<crate::Connection>,
+) -> Result<()> {
+    if connection.is_nested_stmt() || connection.schema_reparse_in_progress() {
+        return Ok(());
+    }
+
+    let schema_table_ids: Vec<_> = plan
+        .table_references
+        .joined_tables()
+        .iter()
+        .filter(|table| {
+            table
+                .table
+                .get_name()
+                .eq_ignore_ascii_case(SCHEMA_TABLE_NAME)
+                || table
+                    .table
+                    .get_name()
+                    .eq_ignore_ascii_case(SCHEMA_TABLE_NAME_ALT)
+        })
+        .map(|table| table.internal_id)
+        .collect();
+
+    for table_id in schema_table_ids {
+        let Some(name_col) = plan
+            .table_references
+            .find_joined_table_by_internal_id(table_id)
+            .and_then(|table| {
+                table
+                    .columns()
+                    .iter()
+                    .position(|col| col.name.as_deref().is_some_and(|name| name == "name"))
+            })
+        else {
+            continue;
+        };
+
+        let mut term: crate::translate::plan::WhereTerm = ast::Expr::Like {
+            lhs: Box::new(ast::Expr::Column {
+                database: None,
+                table: table_id,
+                column: name_col,
+                is_rowid_alias: false,
+            }),
+            not: true,
+            op: ast::LikeOperator::Like,
+            rhs: Box::new(ast::Expr::Literal(ast::Literal::String(format!(
+                "'{}%'",
+                crate::schema::SEQ_BACKING_TABLE_PREFIX
+            )))),
+            escape: None,
+        }
+        .into();
+        if plan
+            .table_references
+            .find_joined_table_by_internal_id(table_id)
+            .and_then(|table| table.join_info.as_ref())
+            .is_some_and(|join_info| join_info.is_outer())
+        {
+            term.from_outer_join = Some(table_id);
+        }
+        plan.where_clause.push(term);
+    }
+
+    Ok(())
 }
 
 fn process_having_clause(

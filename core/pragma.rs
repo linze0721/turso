@@ -305,6 +305,7 @@ impl PragmaVirtualTable {
             visible_column_count: self.visible_column_count,
             max_arg_count: self.max_arg_count,
             has_pragma_arg: self.has_pragma_arg,
+            skip_all_rows: false,
         })
     }
 
@@ -371,6 +372,7 @@ pub struct PragmaVirtualTableCursor {
     visible_column_count: usize,
     max_arg_count: usize,
     has_pragma_arg: bool,
+    skip_all_rows: bool,
 }
 
 impl PragmaVirtualTableCursor {
@@ -378,17 +380,39 @@ impl PragmaVirtualTableCursor {
         self.pos as i64
     }
 
-    pub(crate) fn next(&mut self) -> crate::Result<bool> {
-        let stmt = self
+    fn current_row_is_hidden(&self) -> crate::Result<bool> {
+        if !self.pragma_name.eq_ignore_ascii_case("table_list") {
+            return Ok(false);
+        }
+
+        let row = self
             .stmt
-            .as_mut()
-            .ok_or_else(|| LimboError::InternalError("Statement is missing".into()))?;
-        let result = stmt.step()?;
-        match result {
-            StepResult::Done => Ok(false),
-            _ => {
-                self.pos += 1;
-                Ok(true)
+            .as_ref()
+            .ok_or_else(|| LimboError::InternalError("Statement is missing".into()))?
+            .row()
+            .ok_or_else(|| LimboError::InternalError("No row available".into()))?;
+        let table_name = row.get_value(1).to_text().unwrap_or("");
+        Ok(crate::schema::is_sequence_backing_table_name(table_name))
+    }
+
+    pub(crate) fn next(&mut self) -> crate::Result<bool> {
+        if self.skip_all_rows {
+            return Ok(false);
+        }
+
+        loop {
+            let stmt = self
+                .stmt
+                .as_mut()
+                .ok_or_else(|| LimboError::InternalError("Statement is missing".into()))?;
+            let result = stmt.step()?;
+            match result {
+                StepResult::Done => return Ok(false),
+                _ if self.current_row_is_hidden()? => continue,
+                _ => {
+                    self.pos += 1;
+                    return Ok(true);
+                }
             }
         }
     }
@@ -435,6 +459,12 @@ impl PragmaVirtualTableCursor {
         };
 
         self.arg = arg;
+        self.skip_all_rows = self
+            .arg
+            .as_deref()
+            .is_some_and(crate::schema::is_sequence_backing_table_name)
+            && (self.pragma_name.eq_ignore_ascii_case("table_info")
+                || self.pragma_name.eq_ignore_ascii_case("table_xinfo"));
 
         if let Some(schema) = schema {
             // Schema-qualified PRAGMA statements are not supported yet
